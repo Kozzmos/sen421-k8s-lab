@@ -1,0 +1,108 @@
+% References for the SEN421 report (IEEEtran.bst).
+% Every entry was checked on 16 Nov. 2026: the URL resolves and title, authors
+% and year match the source. Only entries you \cite appear in the PDF.
+% TODO(sen): Okumadigin kaynaga atif yapma. Web sayfalarini kendin actiginda
+%   "Accessed:" tarihini o gunun tarihiyle guncelle.
+% TODO(sen): Fiyat hesaplayicilari (AWS / Azure / Google Cloud) icin kayitlari
+%   kullandigin gun, erisim tarihiyle birlikte sen ekle (asagidaki "misc" kayitlarinin kalibini kopyala).
+
+@techreport{mell2011nist,
+  author      = {P. Mell and T. Grance},
+  title       = {The {NIST} definition of cloud computing},
+  institution = {National Institute of Standards and Technology},
+  address     = {Gaithersburg, MD, USA},
+  type        = {{NIST} Special Publication},
+  number      = {800-145},
+  month       = sep,
+  year        = {2011},
+  doi         = {10.6028/NIST.SP.800-145}
+}
+
+% Year: the course template cites this book as 2024. The publisher's catalogue
+% page (cengage.com, ISBN 9780357883457) lists the 2nd edition as copyright 2023.
+% TODO(sen): Elindeki baskinin kunye sayfasindaki yili kontrol et ve gerekiyorsa duzelt.
+@book{west2024cloudplus,
+  author    = {J. West},
+  title     = {{CompTIA} {Cloud+} Guide to Cloud Computing},
+  edition   = {2nd},
+  publisher = {Cengage},
+  address   = {Boston, MA, USA},
+  year      = {2024}
+}
+
+@article{burns2016borg,
+  author  = {B. Burns and B. Grant and D. Oppenheimer and E. Brewer and J. Wilkes},
+  title   = {Borg, {Omega}, and {Kubernetes}},
+  journal = {Commun. ACM},
+  volume  = {59},
+  number  = {5},
+  pages   = {50--57},
+  year    = {2016},
+  doi     = {10.1145/2890784}
+}
+
+@inproceedings{verma2015borg,
+  author    = {A. Verma and L. Pedrosa and M. Korupolu and D. Oppenheimer and E. Tune and J. Wilkes},
+  title     = {Large-scale cluster management at {Google} with {Borg}},
+  booktitle = {Proc. 10th Eur. Conf. Comput. Syst. (EuroSys)},
+  address   = {Bordeaux, France},
+  year      = {2015},
+  pages     = {1--17},
+  doi       = {10.1145/2741948.2741964}
+}
+
+@misc{k8sDeployments,
+  author       = {{The Kubernetes Authors}},
+  title        = {Deployments},
+  howpublished = {Kubernetes Documentation},
+  note         = {[Online]. Available: \url{https://kubernetes.io/docs/concepts/workloads/controllers/deployment/}. [Accessed: 16 Nov. 2026]}
+}
+
+@misc{k8sProbes,
+  author       = {{The Kubernetes Authors}},
+  title        = {Liveness, readiness, and startup probes},
+  howpublished = {Kubernetes Documentation},
+  note         = {[Online]. Available: \url{https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/}. [Accessed: 16 Nov. 2026]}
+}
+
+@misc{k8sHPA,
+  author       = {{The Kubernetes Authors}},
+  title        = {Horizontal pod autoscaling},
+  howpublished = {Kubernetes Documentation},
+  note         = {[Online]. Available: \url{https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/}. [Accessed: 16 Nov. 2026]}
+}
+
+@misc{k8sTaints,
+  author       = {{The Kubernetes Authors}},
+  title        = {Taints and tolerations},
+  howpublished = {Kubernetes Documentation},
+  note         = {[Online]. Available: \url{https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/}. [Accessed: 16 Nov. 2026]}
+}
+
+@misc{kind,
+  author       = {{The Kubernetes Authors}},
+  title        = {kind},
+  howpublished = {kind Documentation},
+  note         = {[Online]. Available: \url{https://kind.sigs.k8s.io/}. [Accessed: 16 Nov. 2026]}
+}
+
+@misc{metricsServer,
+  author       = {{Kubernetes SIGs}},
+  title        = {Kubernetes {Metrics Server}},
+  howpublished = {GitHub repository},
+  note         = {[Online]. Available: \url{https://github.com/kubernetes-sigs/metrics-server}. [Accessed: 16 Nov. 2026]}
+}
+
+@misc{awscalc,
+  author       = {{Amazon Web Services}},
+  title        = {{AWS} Pricing Calculator: {EKS} estimate, {Europe (Frankfurt)}},
+  howpublished = {AWS Pricing Calculator},
+  note         = {[Online]. Available: \url{https://calculator.aws/\#/estimate?id=5e7015b8db2bc633c095f2331e5485e4e428d63e}. [Accessed: 27 Nov. 2026]}
+}
+
+@misc{azurecalc,
+  author       = {{Microsoft}},
+  title        = {Azure Pricing Calculator: {AKS} estimate, {Germany West Central}},
+  howpublished = {Azure Pricing Calculator},
+  note         = {[Online]. Available: \url{https://azure.com/e/3701caabaed0468dbd206dec65667d34}. [Accessed: 27 Nov. 2026]}
+}

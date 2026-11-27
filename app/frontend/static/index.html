@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>K8s Resilience Lab</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>K8s Resilience Lab</h1>
+    <span class="sub">live view of the <code>k8s-lab</code> namespace</span>
+    <span id="conn" class="pill">connecting…</span>
+  </header>
+
+  <main>
+    <section class="left">
+      <div class="panel">
+        <h2>Cluster <span class="hint">each box is a node (a machine); each card inside is a pod (a running copy of a container)</span></h2>
+        <div id="nodes" class="nodes"></div>
+        <div class="legend">
+          <span><i class="dot Ready"></i>Ready – receives traffic</span>
+          <span><i class="dot Starting"></i>Starting / not ready – no traffic yet</span>
+          <span><i class="dot Crashing"></i>Crashing / failed</span>
+          <span><i class="dot Terminating"></i>Terminating</span>
+          <span><i class="dot Unreachable"></i>On an unreachable node</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Client traffic
+          <span class="hint">this page calls <code>/api/hit</code> 4×/s through the Service; one square per request, coloured by the pod that answered</span>
+        </h2>
+        <div class="stats">
+          <div><b id="okRate">–</b><small>success, last 60 s</small></div>
+          <div><b id="errCount">0</b><small>failed requests</small></div>
+          <div><b id="latency">–</b><small>median latency</small></div>
+          <div id="share" class="share"></div>
+        </div>
+        <div id="traffic" class="traffic"></div>
+      </div>
+
+      <div class="panel two">
+        <div>
+          <h2>What just happened <span class="hint">derived from changes in the cluster state</span></h2>
+          <ol id="story" class="log"></ol>
+        </div>
+        <div>
+          <h2>Kubernetes events <span class="hint">raw events from the API server</span></h2>
+          <ol id="events" class="log"></ol>
+        </div>
+      </div>
+    </section>
+
+    <aside>
+      <div class="panel">
+        <h2>Try it</h2>
+        <p class="hint block">Hover a pod card to <b>kill</b> it (delete the pod) or <b>break</b> it (make its health check fail).</p>
+        <div class="buttons">
+          <button id="btnRollout">Rolling update v1 ⇄ v2</button>
+          <button id="btnLoad">Start CPU load</button>
+          <button id="btnHpa">Enable autoscaler (HPA)</button>
+        </div>
+        <label class="row">API replicas
+          <input id="replicas" type="number" min="1" max="10" value="3">
+          <button id="btnScale" class="small">Scale</button>
+        </label>
+        <p class="hint block">Node failure cannot be triggered from inside the cluster. Run on the host:<br>
+          <code>docker stop k8s-lab-worker2</code> … <code>docker start k8s-lab-worker2</code></p>
+        <div id="toast" class="toast"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Workloads</h2>
+        <table id="deployments" class="table"></table>
+        <div id="hpa" class="hpa"></div>
+        <div id="load" class="hint block"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Concepts</h2>
+        <details><summary>Node</summary>A machine in the cluster. Here each node is a Docker container created by kind. The <b>control-plane</b> node runs Kubernetes itself (API server, scheduler, controllers); <b>worker</b> nodes run the application pods.</details>
+        <details><summary>Pod</summary>The smallest unit Kubernetes runs: one or more containers with their own IP address. Pods are disposable – when one dies it is not repaired, a new one is created.</details>
+        <details><summary>Deployment / ReplicaSet</summary>States “I want N identical pods of this image”. A controller compares desired with actual state all the time and creates or deletes pods until they match. This loop is what self-healing means.</details>
+        <details><summary>Service</summary>A stable name and IP in front of a changing set of pods. Only pods that are <b>Ready</b> receive traffic; the Service spreads requests across them.</details>
+        <details><summary>Probes</summary><b>Startup</b>: has the app finished starting? <b>Readiness</b>: can it take traffic now? (if not, it is removed from the Service) <b>Liveness</b>: is it stuck? (if so, the container is restarted).</details>
+        <details><summary>Rolling update</summary>Replaces pods gradually: start a new-version pod, wait until it is Ready, then stop an old one. With <code>maxUnavailable: 0</code> capacity never drops.</details>
+        <details><summary>Horizontal Pod Autoscaler</summary>Every 15 s compares average CPU use with the target and sets replicas = ceil(current replicas × current CPU ÷ target CPU).</details>
+      </div>
+    </aside>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

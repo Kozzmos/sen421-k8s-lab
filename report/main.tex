@@ -1,0 +1,782 @@
+% =============================================================================
+% SEN421 Cloud Architecture and Services -- Course Project, Fall 2026
+% Topic 8 (Part A): Container Orchestration with Kubernetes
+%
+% Build:   .\build.ps1          (or: latexmk -pdf main.tex)
+%
+% Bu dosya yalnizca ISKELETTIR. Akademik durustluk kurali geregi metni
+% (giris, tartisma, yorum, sonuc) SEN yazacaksin. Her bolumde
+%   % TODO(sen): ...
+% yorumlari neyi anlatman ve hangi tablo/sekle atif yapman gerektigini soyler.
+% Metni yazdikca TODO yorumlarini ve \todoprose{...} satirlarini sil.
+%
+% Tablolar ve sekiller otomatik uretilir, elle duzenleme:
+%   python scripts/analyze.py    -> generated/tab_selfheal.tex, tab_rolling.tex,
+%                                   tab_hpa.tex, tab_views.tex, figures/*.pdf
+%   python scripts/env_info.py   -> generated/tab_environment.tex
+% Bu dosyalar yoksa belge yine derlenir ve yerlerine cerceveli bir
+% "placeholder" kutusu gelir.
+%
+% Sayfa siniri: ideal 6-8, en fazla 10 sayfa (kaynakca ve ek dahil).
+% Sablonun kenar bosluklarini, yazi boyutunu, satir araligini DEGISTIRME.
+% =============================================================================
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{array}
+\usepackage{url}
+\usepackage{listings}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  frame=single, breaklines=true, columns=fullflexible,
+  commentstyle=\color{gray}\itshape, keywordstyle=\bfseries\color{blue},
+  captionpos=b
+}
+
+% ---------------------------------------------------------------------------
+% Helpers: generated tables/figures that may not exist yet
+% ---------------------------------------------------------------------------
+% \placeholderbox{height}{text}: framed box used when a generated file is missing
+\newcommand{\placeholderbox}[2]{%
+  \fbox{\parbox[c][#1][c]{0.9\columnwidth}{\centering\footnotesize #2}}}
+
+% \fitwidth{width}{content}: typesets content, shrinking it only if wider than width
+\newsavebox{\fitbox}
+\newcommand{\fitwidth}[2]{%
+  \sbox{\fitbox}{#2}%
+  \ifdim\wd\fitbox>#1
+    \resizebox{#1}{!}{\usebox{\fitbox}}%
+  \else
+    \usebox{\fitbox}%
+  \fi}
+\newcommand{\fitcolumn}[1]{\fitwidth{\columnwidth}{#1}}
+
+% \gentabular{name}{script}: \input generated/name.tex (a tabular) if it exists
+\newcommand{\gentabular}[2]{%
+  \IfFileExists{generated/#1.tex}%
+    {\setlength{\tabcolsep}{3pt}\fitcolumn{\input{generated/#1.tex}}}%
+    {\placeholderbox{4\baselineskip}{PLACEHOLDER --- \texttt{generated/\detokenize{#1}.tex}
+      not generated yet.\\ Run \texttt{python scripts/\detokenize{#2}}.}}}
+% \gentabularwide: the same for a table* that spans both columns
+\newcommand{\gentabularwide}[2]{%
+  \IfFileExists{generated/#1.tex}%
+    {\setlength{\tabcolsep}{4pt}\fitwidth{\textwidth}{\input{generated/#1.tex}}}%
+    {\placeholderbox{4\baselineskip}{PLACEHOLDER --- \texttt{generated/\detokenize{#1}.tex}
+      not generated yet.\\ Run \texttt{python scripts/\detokenize{#2}}.}}}
+
+% \genfigure{name}{hint}: \includegraphics figures/name.pdf if it exists
+\newcommand{\genfigure}[2]{%
+  \IfFileExists{figures/#1.pdf}%
+    {\includegraphics[width=\columnwidth]{figures/#1.pdf}}%
+    {\placeholderbox{0.45\columnwidth}{PLACEHOLDER --- \texttt{figures/\detokenize{#1}.pdf}
+      missing.\\ #2}}}
+
+% \todoprose{text}: visible reminder in the PDF; delete once the prose is written
+\newcommand{\todoprose}[1]{\textcolor{red}{[TODO: #1]}}
+
+\begin{document}
+
+% TODO(sen): Baslik: olculebilir sorunu yansitan kisa bir Ingilizce baslik yaz
+%   (ornek kalip: "<ne olculdu> on a Local Kubernetes Cluster: <hangi karsilastirma>").
+\title{Measuring Control-Plane Signals Versus Client Experience on a Local Kubernetes
+Cluster: Self-Healing, Rollouts, and Autoscaling\\
+{\footnotesize SEN421 --- Cloud Architecture and Services, Course Project, Fall 2026}}
+
+% TODO(sen): Ad-soyad, ogrenci numarasi ve universite e-posta adresini yaz.
+\author{\IEEEauthorblockN{Akif Eren Ertu\u{g}rul}
+\IEEEauthorblockA{\textit{Department of Computer Engineering} \\
+\textit{Istanbul Ayd{\i}n University}\\
+Istanbul, Turkey \\
+Student ID: B2305.010097 \\
+akifertugrul@stu.aydin.edu.tr}}
+
+\maketitle
+
+% ---------------------------------------------------------------------------
+\begin{abstract}
+% TODO(sen): 150-250 kelime, tek paragraf. Sirayla:
+%   (1) ele aldigin soru, (2) konu numarasi ve kisim: Topic 8, Part A,
+%   (3) ne kurdun: kind uzerinde 3 katmanli uygulama (nginx -> Flask API -> Redis),
+%   (4) karsilastirdigin alternatifler (ornegin guncelleme stratejileri,
+%       tolerationSeconds degerleri, HPA CPU hedefleri),
+%   (5) ana sayisal sonuclar ve maliyet (yerel: 0 USD),
+%   (6) ana sonucun/onerin.
+% Ozet icinde sembol, ozel karakter, dipnot, atif ve matematik KULLANMA
+%   ("±" yerine "plus or minus" gibi yaz ya da sadece ortalamayi ver).
+Container orchestration platforms report cluster health through control-plane signals,
+yet these indicators can diverge from the availability experienced by end users. In this
+study, conducted for Topic 8, Part A, we investigate how accurately Kubernetes status
+signals reflect client-perceived service quality during failures, updates, and load
+surges, and how often requests fail while pods are reported as ready. To evaluate this,
+we deployed a three-tier web application consisting of an nginx frontend, a Flask API,
+and a Redis datastore on a local kind cluster with one control-plane and two worker
+nodes. Across repeated experiments, we compared four deployment update strategies, node
+failure recovery with tolerationSeconds set to 30 s versus 300 s, Horizontal Pod
+Autoscaler CPU targets of 50\% versus 80\%, and local versus managed cloud costs. Our
+measurements show that pod deletion recovered in 6.6 s with no failed requests, whereas
+lowering node toleration from 300 s to 30 s reduced recovery time from 352.9 s to
+85.4 s, though nearly 90\% of client failures occurred while Kubernetes still reported
+all replicas as ready. Removing readiness probes finished rollouts in 1.94 s according to
+Kubernetes, but clients kept experiencing failures for 4.87 s longer, with a 44\% error
+rate overall. Running locally cost 0 USD compared to roughly 166 USD per month on managed
+AWS EKS or Azure AKS. Because control-plane signals can be overly optimistic or
+pessimistic, we recommend combining probe-enabled rolling updates and shorter node
+tolerations with active client-side monitoring.
+\end{abstract}
+
+\begin{IEEEkeywords}
+% TODO(sen): 4-5 anahtar kelime. Ilki sablondaki gibi "cloud computing" kalabilir.
+cloud computing, Kubernetes, self-healing, rolling update, horizontal pod autoscaling
+\end{IEEEkeywords}
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+% TODO(sen): Kendi cumlelerinle yaz (yaklasik 0.5-0.75 sutun):
+%   - Problem: konteyner tabanli bir uygulamada ariza, guncelleme ve yuk artisi
+%     sirasinda hizmetin kesilmemesi neden onemli? Bir kurum icin anlami ne?
+%   - ANA SORU (senin secimin; kendi cumlenle yaz): Kubernetes'in kendi durum
+%     sinyalleri (pod Ready, "rollout tamamlandi", HPA metrigi) ariza, guncelleme
+%     ve yuk artisi sirasinda kullanicinin yasadigini ne kadar dogru gosteriyor?
+%     K8s "saglikli" derken istekler ne siklikla basarisiz oluyor (false positive)?
+%     Bu sinyalleri olcum araci olarak kullanan calismalar icin anlami ne?
+%   - Alt sorular (Konu 8'in istedigi olcumler): toparlanma suresi (pod /
+%     konteyner / dugum), guncelleme stratejilerinin hata sayisi, HPA tepki suresi.
+%   - Yaklasim: kind (1 control-plane + 2 worker) uzerinde 3 katmanli uygulama,
+%     tekrarli deneyler, karsilastirilan alternatifler (kisaca).
+%   - Son paragraf: makalenin geri kalaninin yapisi (Section II ... VII).
+%   - Motivasyon ve soru senin olmali; yapay zekadan kopyalama.
+For organizations running containerized web applications, maintaining uninterrupted
+availability during component failures, software updates, and sudden traffic spikes is
+critical, as even brief outages can cause user churn and Service Level Agreement (SLA)
+violations. Kubernetes automates these operational events through self-healing, rolling
+updates, and Horizontal Pod Autoscaling
+(HPA)~\cite{k8sDeployments,k8sProbes,k8sHPA}, continuously reporting cluster health via
+control-plane signals such as pod readiness and rollout completion. Because operators,
+monitoring dashboards, and empirical evaluations routinely rely on these internal
+indicators, this paper investigates a central question: how accurately do Kubernetes
+status signals reflect the actual end-user experience, and how often do client requests
+fail while Kubernetes reports a healthy state (false positives)? Alongside this main
+question, we quantify how recovery times vary by failure type, how deployment update
+strategies affect client error counts, and how quickly the HPA responds to sudden load
+surges.
+
+To evaluate these behaviors, we deployed a three-tier web application on a local kind
+cluster comprising one control-plane node and two worker nodes, recording both the
+Kubernetes control-plane view and external client traffic on a synchronized timeline
+across 3 to 5 runs per configuration. Our measurements show that Kubernetes signals can
+be either overly optimistic or overly pessimistic depending on the scenario, masking real
+client errors behind false-positive readiness states or reporting recovery long after
+user traffic has stabilized. The remainder of this paper is organized as follows:
+Section~II reviews background concepts and related work, Section~III describes the system
+architecture and compared alternatives, Section~IV details our experimental methodology,
+Section~V presents the performance and cost results, Section~VI discusses key
+implications and limitations, and Section~VII concludes the paper.
+
+% ---------------------------------------------------------------------------
+\section{Background and Related Work}
+% TODO(sen): Part A icin en az 4-6 kaynak, resmi dokumantasyon dahil.
+%   Okumadigin kaynaga atif yapma; her kaynagi asil yayininda dogrula.
+%   Kavramlar (kisa aciklama + atif):
+%   - Bulut tanimi ve "rapid elasticity": \cite{mell2011nist}; ders kitabi: \cite{west2024cloudplus}
+%   - Kubernetes'in kokeni ve tasarim dersleri: \cite{burns2016borg}, \cite{verma2015borg}
+%   - Deployment, ReplicaSet, RollingUpdate (maxSurge / maxUnavailable), Recreate:
+%     \cite{k8sDeployments}
+%   - liveness / readiness / startup probe'lari: \cite{k8sProbes}
+%   - Horizontal Pod Autoscaler ve metrics-server: \cite{k8sHPA}, \cite{metricsServer}
+%   - Dugum arizasi, taint ve tolerationSeconds: \cite{k8sTaints}
+%   - kind (yerel kume): \cite{kind}
+%   Ana soru icin: Kubernetes olcumu yapan 2-4 calisma oku ve her birinin
+%   NEYI esas alarak olctugunu not et (Kubernetes'in durum bilgisi mi: pod Ready,
+%   rollout status, kubectl; yoksa istemci tarafinda gercek istekler mi?).
+%   Kucuk bir tablo ya da tek paragraf yeterli. Kaynaklari references.bib'e ekle.
+%   Dikkat: onlarin sonuclarinin "yanlis" oldugunu iddia edemezsin; sadece
+%   "bu sinyali esas alan bir olcum, bizim olctugumuz farki goremez" diyebilirsin.
+%   Son paragraf: senin calisman bu kaynaklara gore neyi ekliyor? (Ornegin
+%   dokumantasyon mekanizmayi anlatir ama K8s gorunumu ile kullanici gorunumu
+%   arasindaki farki sayisal vermez; sen bunu olcuyorsun.)
+%   docs/KAVRAMLAR.md kavramlari anlamana yardimci olur ama metni oradan kopyalama.
+Rapid elasticity and on-demand resource provisioning are foundational characteristics of
+cloud computing~\cite{mell2011nist, west2024cloudplus}. Kubernetes evolved from Google's
+experience with large-scale cluster management systems such as Borg and Omega, adopting
+declarative state reconciliation and containerized workload
+orchestration~\cite{verma2015borg, burns2016borg}. Within Kubernetes, Deployments manage
+stateless pod replicas and control rollout behavior through \texttt{RollingUpdate}
+parameters (\texttt{maxSurge} and \texttt{maxUnavailable}) or full replacement via
+\texttt{Recreate}~\cite{k8sDeployments}. Pod lifecycle transitions and traffic routing
+eligibility are governed by startup, liveness, and readiness probes~\cite{k8sProbes}. For
+elastic scaling, the Horizontal Pod Autoscaler (HPA) adjusts replica counts using CPU
+utilization metrics polled from \texttt{metrics-server}~\cite{k8sHPA, metricsServer}.
+During node failures, taint-based eviction timers configured via
+\texttt{tolerationSeconds} determine how long pods remain bound to an unresponsive node
+before rescheduling~\cite{k8sTaints}. Finally, \texttt{kind} (Kubernetes in Docker)
+enables multi-node Kubernetes clusters to run locally using Docker containers as cluster
+nodes~\cite{kind}.
+
+The cluster-management studies reviewed here evaluate system behavior primarily through
+internal control-plane telemetry rather than external user traffic; for example, Verma
+et al.~\cite{verma2015borg} analyze Borg using internal cluster traces, machine
+utilization, and task lifecycle events, while Burns et al.~\cite{burns2016borg} discuss
+architectural lessons from Borg and Omega centered on control-plane state management.
+Similarly, official Kubernetes documentation defines the operational rules for readiness
+probes~\cite{k8sProbes} and node tolerations~\cite{k8sTaints}, but does not quantify how
+control-plane readiness diverges from client-perceived availability during transient
+disruptions. An evaluation relying solely on Kubernetes status signals cannot observe the
+timing and error discrepancies measured in our experiments. To address this, our study
+aligns control-plane polling with active client-side HTTP probing on a shared timeline
+and quantifies the resulting divergence through Gap and false-positive (FP) metrics.
+
+% ---------------------------------------------------------------------------
+\section{System Design}
+
+\subsection{Architecture}
+% TODO(sen): Fig.~\ref{fig:architecture}'e atif yaparak her bileseni ve NEDEN
+%   sectigini anlat: kind kumesi (1 control-plane + 2 worker, Docker konteynerleri),
+%   namespace, frontend (nginx, NodePort 30080), api (Flask, Deployment + Service),
+%   redis (durum katmani, tek kopya), metrics-server ve HPA, probe'lar,
+%   kaynak istek/limitleri, NetworkPolicy. Istegin izledigi yolu yaz:
+%   kullanici -> localhost:30080 -> frontend -> api -> redis.
+% TODO(sen): Sekli draw.io ile KENDIN ciz ve figures/architecture.pdf olarak
+%   disa aktar. Ne cizecegin: docs/diagram-guide.md
+As shown in Fig.~\ref{fig:architecture}, we deployed a three-tier web application on a
+local kind cluster consisting of one control-plane node and two worker nodes. External
+traffic enters through a 2-replica nginx frontend (NodePort 30080) and is routed to a
+3-replica Flask API, which is distributed across both workers via topology spread
+constraints and uses startup, readiness, and liveness probes plus a \texttt{preStop}
+hook. The API persists state in a single-replica Redis instance, while an RBAC-restricted
+observer service relays live cluster status to the dashboard.
+
+\begin{figure*}[tbp]
+\centering
+\includegraphics[width=\textwidth, trim=0 48 0 0, clip]{figures/architecture.pdf}
+% TODO(sen): Sekil alt yazisini kendi cumlenle yaz.
+\caption{Architecture of the three-tier application across the kind cluster nodes,
+illustrating both the Kubernetes control-plane view and the external client measurement
+path.}
+\label{fig:architecture}
+\end{figure*}
+
+\subsection{Alternatives Compared}
+% TODO(sen): Kullandigin platformu (kind, yerel) ve neden sectigini yaz
+%   (ucretsiz, odeme karti gerekmiyor, dugum arizasi "docker stop" ile taklit edilebiliyor).
+%   Karsilastirdigin alternatifleri ACIKCA say (en az iki):
+%   - Self-healing: pod silme / konteyner cokmesi / dugum durmasi; dugum icin
+%     tolerationSeconds degerleri (ornegin 30 s ve varsayilan 300 s).
+%   - Rolling update: rolling (maxSurge=1, maxUnavailable=0, probe + preStop),
+%     noprobe, recreate, fast (maxSurge=100%).
+%   - Horizontal scaling: HPA CPU hedefleri (ornegin %50 ve %80).
+%   - Maliyet: yerel kind ile yonetilen Kubernetes (EKS / AKS) -- Table~\ref{tab:cost}.
+%   Yalnizca gercekten calistirdigin varyantlari yaz.
+Using this setup, we compared four alternative groups: (1) four deployment update
+strategies (probe-enabled rolling, no probes, recreate, and fast surge), (2) node failure
+recovery with \texttt{tolerationSeconds} set to 30\,s versus the default 300\,s, (3) HPA
+CPU utilization targets of 50\% versus 80\%, and (4) local kind hosting versus managed
+AWS EKS and Azure AKS in terms of monthly cost and shared operational responsibility.
+
+\subsection{Requirements and Responsibilities}
+% TODO(sen): Tasarimin karsilamasi gereken gereksinimler: performans (yanit suresi),
+%   erisilebilirlik (ariza ve guncelleme sirasinda hata orani), guvenlik
+%   (root olmayan konteyner, NetworkPolicy, kaynak limitleri), hukuki (KVKK:
+%   bu deneyde kisisel veri yok; gercek bir sistemde veri konumu).
+%   Paylasilan sorumluluk: yerel kind'da HER SEY senin sorumlulugunda (donanim,
+%   isletim sistemi, control plane, dugumler). Yonetilen bir serviste saglayici
+%   neyi ustlenir (control plane, fiziksel altyapi), sana ne kalir (is yukleri,
+%   imajlar, RBAC, ag politikalari, veriler)? Istersen kucuk bir tablo ekle.
+The system is designed to maintain low error rates during updates and failures, keep p95
+response latency bounded under load, enforce non-root container execution with
+least-privilege RBAC, and satisfy Turkey's Personal Data Protection Law (KVKK) by
+excluding personal data in tests while requiring compliant region selection in
+production. Under the shared responsibility model, hosting on a local kind cluster leaves
+every layer, from the host operating system to the control plane and application
+workloads, entirely under our management. In contrast, migrating to managed services such
+as AWS EKS or Azure AKS delegates control-plane availability and etcd maintenance to the
+cloud provider, while worker nodes, container images, and application security remain
+our responsibility.
+
+% ---------------------------------------------------------------------------
+\section{Methodology}
+
+\subsection{Environment}
+% TODO(sen): Table~\ref{tab:environment}'a atif yaparak test ortamini bir baskasinin
+%   tekrarlayabilecegi kesinlikte anlat. Tablo scripts/env_info.py ile uretilir;
+%   deneyleri kostugun makinede, kume calisirken calistir.
+%   Tabloda olmayanlari metinde belirt: uygulama (uc katman, api kopya sayisi,
+%   CPU/bellek istek ve limitleri), yuk ureteci (scripts/lib.py icindeki LoadProbe:
+%   is parcacigi sayisi, saniyedeki istek), her kosunun suresi, tekrar sayisi (en az 3).
+\begin{table}[htbp]
+\caption{Experimental Environment}
+\label{tab:environment}
+\centering
+\footnotesize
+\gentabular{tab_environment}{env_info.py}
+\end{table}
+
+\subsection{Measurements}
+% TODO(sen): Neyi, hangi birimle, NASIL olctugunu yaz (betiklerin basindaki
+%   aciklamalara ve sutun adlarina bak):
+%   - Self-healing (scripts/exp_selfheal.py): algilama suresi (s), toparlanma suresi (s),
+%     ariza boyunca basarisiz istek sayisi ve hata orani (%).
+%   - Rolling update (scripts/exp_rolling.py): rollout suresi (s), hizmetin kararli
+%     hale gelme suresi (s), iki surumun birlikte yanit verdigi sure (s),
+%     basarisiz istek sayisi, 95. yuzdelik yanit suresi (ms).
+%   - Horizontal scaling (scripts/exp_hpa.py): ilk olcekleme kararina kadar gecen sure (s),
+%     en yuksek kopya sayisinin hazir olmasina kadar gecen sure (s), yuk bittikten
+%     sonra geri kuculme suresi (s), yukun ilk ve son 30 saniyesinde p95 (ms).
+%   - "Toparlandi" ve "kararli" tanimlarini acikla (ornegin 3 s hatasiz yanit).
+%   - Her yapilandirma kac kez tekrarlandi; ortalama ve standart sapma raporlaniyor.
+%   - Maliyet nasil izlendi: yerel calisma, bulut hesabi yok, gercek maliyet 0 USD;
+%     yonetilen servis fiyatlari resmi hesaplayicilardan (erisim tarihiyle).
+To capture both control-plane and end-user perspectives, we recorded two synchronized
+views during every run. For the Kubernetes view, a monitoring loop sampled the Deployment
+status via \texttt{kubectl} every 0.5\,s and treated the service as healthy whenever
+\texttt{readyReplicas} $\geq$ \texttt{spec.replicas}; the Kubernetes completion time was
+the moment \texttt{kubectl rollout status} succeeded (updates) or all desired API pods
+were Ready again, polled every 0.25\,s (failures). For the client view, a Python load
+generator sent 20 requests/s to \texttt{127.0.0.1:30080/api/hit} (8 requests/s to
+\texttt{/api/work} with a 50\,ms CPU burn per request in HPA tests), logging the HTTP
+status and response latency of every request until the service achieved 3\,s of
+uninterrupted error-free responses. From these logs, we extracted failure detection time,
+recovery time, rollout duration, failed request count, p95 latency, and dual-version
+overlap time. We also computed two discrepancy metrics: Gap, defined as the time of the
+last client failure minus the Kubernetes completion time, and false positive (FP) rate,
+defined as the percentage of failed client requests occurring while Kubernetes reported
+all replicas as ready. Each configuration was repeated 3--5 times and summarized as
+mean $\pm$ standard deviation.
+
+% Sablondaki "C. Analysis Method and Assumptions" alt bolumu yalnizca Part B
+% icindir; bu Part A raporunda bilerek atlandi. Sablondaki harfi korumak icin
+% sayac bir artiriliyor, boylece asagidaki alt bolum sablondaki gibi "D" olur.
+\stepcounter{subsection}
+
+\subsection{Reproducibility and Verification}
+% TODO(sen): Bir degerlendiricinin calismayi nasil tekrarlayacagini yaz:
+%   - Depo baglantisi (GitHub), README.md'deki adimlar.
+%   - Kume kurulumu: cluster/setup.ps1; manifestler: k8s/; deneyler: scripts/exp_*.py;
+%     analiz: scripts/analyze.py ve scripts/env_info.py.
+%   - Yazilim surumleri: Table~\ref{tab:environment}.
+%   - Yapay zeka destekli kod/yapilandirma kullandiysan: nasil inceledigini, test
+%     ettigini ve anladigini belirt (her satirdan ve her sayidan sen sorumlusun).
+All project artifacts, including Kubernetes manifests, experiment scripts, and the
+monitoring dashboard, are hosted in the GitHub repository linked in the Appendix,
+targeting the Docker, kind, and Kubernetes versions documented in
+Table~\ref{tab:environment}. Running \texttt{cluster/setup.ps1} provisions the entire
+environment from scratch by creating the kind cluster, loading container images, and
+deploying metrics-server along with the application. Finally, all measurements can be
+repeated using the commands in Listing~\ref{lst:runs}, after which \texttt{analyze.py}
+and \texttt{env\_info.py} automatically generate all tables and figures directly from the
+raw CSV logs.
+
+% ---------------------------------------------------------------------------
+\section{Results}
+
+\subsection{Performance Results}
+% TODO(sen): Asagidaki tablo ve sekilleri metinde TEK TEK an ve sayilari yorumsuz
+%   olarak sun (yorum Section VI'da). Tek kosu degil, ortalama ve yayilim ver.
+%   Sekillere cumle basinda bile "Fig. 2" biciminde atif yap.
+%   - Self-healing: Table~\ref{tab:selfheal} ve Fig.~\ref{fig:selfheal}
+%   - Rolling update: Table~\ref{tab:rolling} ve Fig.~\ref{fig:rolling}
+%   - Horizontal scaling: Table~\ref{tab:hpa} ve Fig.~\ref{fig:hpa}
+%   Tablolardaki degerler: ortalama ± standart sapma, n = kosu sayisi.
+%   Sayfa siniri asilirsa bir sekli cikar ya da Ek'e tasi.
+Table~\ref{tab:selfheal} and Fig.~\ref{fig:selfheal} summarize the self-healing
+measurements across four failure scenarios. Deleting a pod resulted in a mean recovery
+time of $6.61 \pm 0.13$\,s ($n = 5$) with no failed client requests. In contrast, a
+container crash required $23.6 \pm 1.8$\,s ($n = 5$) to recover, including a mean failure
+detection time of $18.0 \pm 1.8$\,s, and produced a mean of 3.2 failed requests. For node
+failures ($n = 3$ each), marking the stopped node as NotReady took $48.8 \pm 2.0$\,s and
+$46.3 \pm 1.6$\,s in the two configurations. With \texttt{tolerationSeconds} set to 30\,s,
+full recovery took $85.4 \pm 2.1$\,s and resulted in 111 failed requests (approximately
+15\% error rate). With the default 300\,s toleration, recovery required
+$352.9 \pm 1.3$\,s with 143 failed requests (approximately 2\% error rate).
+
+
+\begin{table}[htbp]
+\caption{Self-Healing: Recovery After Pod, Container and Node Failures}
+\label{tab:selfheal}
+\centering
+\footnotesize
+\gentabular{tab_selfheal}{analyze.py}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\genfigure{selfheal_recovery}{Run \texttt{python scripts/analyze.py}.}
+% TODO(sen): Alt yaziyi kendi cumlenle yaz (ne gosteriyor, hata cubuklari = standart sapma).
+\caption{Mean recovery time by failure scenario, where error bars represent one standard
+deviation across repeated runs.}
+\label{fig:selfheal}
+\end{figure}
+
+Table~\ref{tab:rolling} and Fig.~\ref{fig:rolling} present the measurements for the four
+deployment update strategies ($n = 5$ each). The standard rolling update
+(\texttt{maxSurge=1}, \texttt{maxUnavailable=0}, with probes) completed in
+$20.9 \pm 0.4$\,s with no failed requests, while both application versions served traffic
+simultaneously for $14.2 \pm 0.5$\,s. Removing probes (no probes) reduced the reported
+rollout time to $1.94 \pm 0.03$\,s but caused a mean of $72.4 \pm 6.1$ failed requests
+(44\% error rate). The recreate strategy finished in $13.3 \pm 0.2$\,s with
+$44.0 \pm 3.6$ failed requests (22\% error rate) and no version overlap. The fast surge
+strategy (\texttt{maxSurge=100\%}) recorded a mean duration of $8.9 \pm 4.9$\,s
+(including one outlier run of 17.7\,s) and a mean of 0.8 failed requests.
+
+\begin{table}[htbp]
+\caption{Rolling Update: Comparison of Update Strategies}
+\label{tab:rolling}
+\centering
+\footnotesize
+\gentabular{tab_rolling}{analyze.py}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+% Alternatif sekil: figures/rolling_duration.pdf (rollout suresi). Birini sec.
+\genfigure{rolling_errors}{Run \texttt{python scripts/analyze.py}.}
+% TODO(sen): Alt yaziyi kendi cumlenle yaz.
+\caption{Mean number of failed client requests during deployment rollouts across update
+strategies.}
+\label{fig:rolling}
+\end{figure}
+
+Table~\ref{tab:hpa} and Fig.~\ref{fig:hpa} report the Horizontal Pod Autoscaler (HPA)
+behavior under 50\% and 80\% CPU utilization targets ($n = 3$ each). The first scaling
+decision occurred at $34.4 \pm 1.2$\,s for the 50\% target and at $59.5 \pm 9.2$\,s for the
+80\% target. Peak ready replica counts reached a mean of 4.67 pods under the 50\% target
+and 3 pods under the 80\% target. After the load stopped, scaling back down to the initial
+replica count took $80.3 \pm 3.0$\,s (50\% target) and $69.6 \pm 7.9$\,s (80\% target).
+Between the first 30\,s and the final 30\,s of the load window, p95 response latency
+decreased from 368\,ms to 219\,ms at the 50\% target, and from 361\,ms to 265\,ms at the
+80\% target. No failed requests occurred in any HPA run.
+Across the load runs, the HPA's CPU metric first exceeded the target threshold
+$34.4 \pm 1.2$\,s after the load started at the 50\% target and $49.8 \pm 1.5$\,s at the
+80\% target. Meanwhile, client p95 latency exceeded 200\,ms for $101.7 \pm 59.3$\,s (with
+$83.8 \pm 49.8$\,s occurring while the HPA was idle) under the 50\% target, and for
+$126.6 \pm 54.1$\,s (with $116.3 \pm 50.9$\,s while the HPA was idle) under the 80\% target.
+
+\begin{table}[htbp]
+\caption{Horizontal Scaling: HPA Behaviour by CPU Utilization Target}
+\label{tab:hpa}
+\centering
+\footnotesize
+\gentabular{tab_hpa}{analyze.py}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\genfigure{hpa_timeline}{Run \texttt{python scripts/analyze.py}.}
+% TODO(sen): Alt yaziyi kendi cumlenle yaz.
+\caption{Ready API pod count during and after the synthetic load phase, where each line
+represents an individual run and colors indicate the HPA CPU target.}
+\label{fig:hpa}
+\end{figure}
+
+% TODO(sen): ANA SORUNUN cevabi bu tablo ve sekil. Ikisine de atif yap:
+%   - Hangi senaryolarda Kubernetes "bitti / saglikli" dedikten sonra kullanici
+%     hala hata gordu (Gap > 0)? Kac saniye?
+%   - Basarisiz isteklerin ne kadari Kubernetes "tum kopyalar hazir" derken oldu
+%     (FP sutunu = false positive)? Hangi senaryoda Kubernetes durumu dogru bildi
+%     (ornegin Recreate: hata var ama K8s de sagliksiz diyor -> false positive degil)?
+%   - HPA icin Table~\ref{tab:hpa}'daki "CPU metric above target" ve
+%     "Client slow ... while HPA idle" satirlarini ayni cercevede yorumla.
+%   - Tanimlari Methodology'de yaz (Section IV-B): K8s gorunumu = Deployment
+%     readyReplicas >= spec.replicas, 0.5 s aralikla; istemci gorunumu = her istek.
+Table~\ref{tab:views} and Fig.~\ref{fig:views} compare the Kubernetes control-plane view
+against client-observed errors, where Gap is the difference between the last client
+failure time and the Kubernetes completion time, and FP is the percentage of failed
+requests occurring while Kubernetes reports all replicas as ready. The no-probes update
+was the only scenario with a positive gap ($+4.87$\,s): Kubernetes reported rollout
+completion at 1.94\,s, whereas client failures continued until 6.81\,s, resulting in 72.4
+failed requests with a 100\% FP rate. In contrast, node failures and container crashes
+exhibited negative gaps alongside high FP rates: client errors ceased at 52.8\,s versus
+85.4\,s for Kubernetes completion (Gap $= -32.6$\,s) with an 89.9\% FP rate under the
+30\,s node toleration, at 123.7\,s versus 352.9\,s (Gap $= -229.2$\,s) with a 69.4\% FP
+rate under the 300\,s toleration, and at 17.6\,s versus 23.6\,s (Gap $= -5.95$\,s) with a
+100\% FP rate during container crashes. Fast surge recorded a $-4.30$\,s gap across its
+two failing runs with a 40\% FP rate. Finally, in the recreate update, Kubernetes
+completion (13.3\,s) and the last client error (12.8\,s) closely aligned
+(Gap $= -0.48$\,s), with only 0.4\% of the 44.0 failed requests occurring as false
+positives, while pod deletion and standard rolling updates recorded no failed requests.
+
+\begin{table*}[htbp]
+\caption{Kubernetes View Versus Client View During Failures and Updates}
+\label{tab:views}
+\centering
+\footnotesize
+\gentabularwide{tab_views}{analyze.py}
+\end{table*}
+
+\begin{figure}[htbp]
+\centering
+\genfigure{views_gap}{Run \texttt{python scripts/analyze.py}.}
+% TODO(sen): Alt yaziyi kendi cumlenle yaz.
+\caption{Comparison between the time Kubernetes reports event completion (blue) and the
+time the client observes the last failure (orange) across scenarios.}
+\label{fig:views}
+\end{figure}
+
+\subsection{Cost Results}
+% TODO(sen): Table~\ref{tab:cost}'a atif yap.
+%   - Deneylerin GERCEK toplam maliyeti: 0 USD (yerel kind; bulut kaynagi
+%     olusturulmadi, dolayisiyla silinecek kaynak da yok -- bunu acikca yaz;
+%     kumeyi cluster/teardown.ps1 ile kaldirdigini da belirt).
+%   - Yonetilen esdegeri (control plane + 2 worker): Table~\ref{tab:cost}'taki
+%     bos hucreleri RESMI fiyat hesaplayicilarindan doldur. Fiyat UYDURMA,
+%     yapay zekanin soyledigi fiyati kullanma. Her saglayici icin bolge, makine
+%     tipi (yerel worker'a yakin: ornegin 2 vCPU / 4 GB), aylik saat varsayimi
+%     (ornegin 730 saat) ve ERISIM TARIHINI yaz; hesaplayici sayfalarini
+%     references.bib'e ekleyip \cite ile an.
+%       AWS:   https://calculator.aws/
+%       Azure: https://azure.microsoft.com/pricing/calculator/
+%       GCP:   https://cloud.google.com/products/calculator
+%   - Uc saglayiciyi da doldurmak zorunda degilsin; kullanmadigin sutunu sil.
+As shown in Table~\ref{tab:cost}, the actual cost of running all experiments was 0\,USD
+because every test executed on a local kind cluster without provisioning cloud resources,
+and the cluster was removed afterward using \texttt{teardown.ps1}. Running an equivalent
+setup in Frankfurt (on-demand, 730 hours per month) costs 166.71\,USD/month on AWS EKS and
+166.14\,USD/month on Azure AKS. In both managed services, the control plane accounts for
+73.00\,USD (roughly 44\% of the total), while worker nodes including storage cost
+73.89\,USD on EKS versus 74.88\,USD on AKS, and the load balancer adds 19.82\,USD versus
+18.26\,USD. In addition, AKS provides a free control-plane tier if no uptime SLA is
+required.
+
+\begin{table}[htbp]
+\caption{Monthly Cost: Local Cluster and Managed Equivalents (Control Plane and Two Workers)}
+\label{tab:cost}
+\centering
+\footnotesize
+% TODO(sen): "TODO" hucrelerini resmi hesaplayicilardan doldur (USD/ay).
+%   Dipnot satirindaki bolge, makine tipi ve erisim tarihini de doldur.
+\fitcolumn{%
+\begin{tabular}{|l|c|c|c|}
+\hline
+\textbf{Cost item} & \textbf{kind (local)} & \textbf{EKS} & \textbf{AKS} \\
+\hline
+Control plane      & 0 & 73.00 & 73.00 \\
+\hline
+Compute + storage (2 workers) & 0 & 73.89 & 74.88 \\
+\hline
+Data transfer out  & 0 & 0.00 & 0.00 \\
+\hline
+Load balancer (1)  & 0 & 19.82 & 18.26 \\
+\hline
+\textbf{Total (USD/month)} & \textbf{0} & \textbf{166.71} & \textbf{166.14} \\
+\hline
+\multicolumn{4}{|p{0.95\columnwidth}|}{\scriptsize Managed prices: Frankfurt region, on-demand,
+730 h/month. EKS: 1 cluster (standard support), 2$\times$t3.medium with 20\,GB EBS each,
+1 Network Load Balancer; AWS Pricing Calculator~\cite{awscalc}, accessed 27 Nov. 2026.
+AKS: 1 cluster (Standard tier with uptime SLA; the no-SLA option costs 0 for cluster management), 2$\times$B2s with E4 (32\,GB) Standard SSD each, 1 Standard Load Balancer; Azure Pricing Calculator~\cite{azurecalc}, accessed 27 Nov. 2026. Data transfer is within the free outbound tier.
+Local cost excludes the student's own computer and electricity.} \\
+\hline
+\end{tabular}}
+\end{table}
+
+\subsection{Comparison of Alternatives}
+% TODO(sen): Alternatifleri DOGRUDAN karsilastir (sayilarla):
+%   - Hangi guncelleme stratejisi en az hataya yol acti, hangisi en hizliydi?
+%     Odunlesim var mi (hizli ama hatali / yavas ama kesintisiz)? Table~\ref{tab:rolling}
+%   - tolerationSeconds kisaltilinca toparlanma ne kadar hizlandi, bedeli ne? Table~\ref{tab:selfheal}
+%   - CPU hedefi dusuk/yuksek olunca olcekleme hizi ve p95 nasil degisti? Table~\ref{tab:hpa}
+%   - Yerel ve yonetilen kume: maliyet ve sorumluluk farki. Table~\ref{tab:cost}
+Among the update strategies, rolling update was the slowest at 20.9\,s but caused no
+failed requests, whereas removing probes finished in 1.9\,s at the expense of a 44\% error
+rate, and recreate caused about 13\,s of downtime with 22\% errors. Fast surge offered a
+fast, nearly error-free compromise (8.9\,s, 0.8 failed requests) at the cost of higher
+runtime variance and temporarily doubling resource usage. Reducing node
+\texttt{tolerationSeconds} from 300\,s to 30\,s accelerated recovery roughly fourfold from
+353\,s to 85\,s, though shorter tolerations risk triggering unnecessary pod evictions
+during brief network interruptions. For autoscaling, the 50\% CPU target reacted earlier
+than the 80\% target (34\,s versus 60\,s) and achieved lower tail latency (219\,ms versus
+265\,ms), but required more replicas on average (4.67 versus 3) and therefore higher
+compute cost. Finally, while the local cluster costs 0\,USD, it offers no SLA and leaves
+full operational responsibility to the operator, whereas managed Kubernetes costs
+approximately 166\,USD/month in exchange for a provider-managed control plane.
+
+% ---------------------------------------------------------------------------
+\section{Discussion}
+% TODO(sen): Tamamen kendi yorumun olmali (yapay zeka en fazla dil duzeltmesi icin):
+%   - Bu durum icin hangi alternatif en iyi ve NEDEN?
+%   - Daha buyuk olcekte ya da farkli bir is yukunde ne degisir?
+%   - Guvenlik ve paylasilan sorumluluk: saglayici neyi korur, sen neyi korumak
+%     zorundasin? (yerel: hepsi sende)
+%   - Sinirliliklar: tek makine, kind dugumleri ayni ana makineyi paylasiyor,
+%     kisa testler, kucuk tekrar sayisi, sentetik yuk, tek kopya Redis,
+%     gercek ag gecikmesi yok, yonetilen servis fiyatlari varsayima dayali.
+%   - Sasirtici bulgular (bekledigin ile olctugun arasindaki fark).
+%   - Hukuki/etik: KVKK ve veri konumu (gercek bir dagitimda bolge secimi).
+Our results show that Kubernetes status signals do not consistently reflect the actual
+user experience, shifting between optimism and pessimism depending on the scenario.
+Without readiness probes, Kubernetes is overly optimistic, reporting a completed rollout
+while clients continue experiencing errors for nearly five more seconds. During node
+failures, Kubernetes is optimistic first by keeping pods marked as ready for roughly
+48\,s until the node is declared dead (causing up to 90\% false-positive errors), and
+then becomes pessimistic by reporting recovery long after client traffic has already
+stabilized. Similarly, the HPA monitors CPU utilization rather than response latency,
+leaving the autoscaler idle for 84 to 116\,s while users experience slow responses.
+Among the scenarios with client failures, only the recreate strategy aligned both views.
+Consequently, evaluations that rely solely on Kubernetes control-plane signals risk
+overestimating or underestimating real downtime, so client-side measurements should
+always be included.
+
+For this three-tier service, the most reliable configuration combines a probe-enabled
+rolling update (or fast surge when spare capacity is available), a 30\,s node toleration,
+and a 50\% HPA CPU target. Together, these settings eliminate deployment errors, prevent
+multi-minute outages during node crashes, and trigger scaling early enough to keep tail
+latency low. However, at a larger scale such as 100 pods, a one-by-one rolling update
+would take far too long to complete. In that environment, increasing
+\texttt{maxSurge} becomes necessary to speed up deployments, which sharpens the trade-off
+between rollout duration and the temporary compute overhead required for extra surge pods.
+
+To address security in our deployment, we applied least-privilege RBAC so that the
+observer's permissions are limited to the resources and verbs it needs within a single
+namespace, configured containers to run as non-root users with a read-only root
+filesystem, and provided an optional NetworkPolicy that isolates the Redis tier (not
+enabled during the measurements). On our local kind cluster, every layer from the host
+operating system to the application is our responsibility. Moving to a managed service
+like EKS or AKS shifts the control plane and etcd maintenance to the cloud provider, while
+worker nodes, container images, RBAC rules, and application security remain our
+responsibility.
+
+Several limitations should be considered when interpreting these measurements. All
+experiments ran on a single physical machine where kind nodes operate as containers
+competing for the same host CPU, which likely contributed to the outlier run observed in
+the fast surge test. In addition, we used 3 to 5 repetitions per case, synthetic load
+patterns, and a single Redis replica that acts as a single point of failure. During our
+initial container-crash trials, repeatedly crashing the same pod also triggered
+Kubernetes' exponential backoff delay and inflated recovery times to around 80\,s until
+we corrected the test script, showing how internal Kubernetes mechanics can skew
+benchmark results if not isolated properly.
+
+One surprising finding was that up to 90\% of client errors during a node failure
+occurred while Kubernetes still reported all pods as ready, whereas we had expected most
+errors to appear after the failure was detected. Finally, while our synthetic tests
+processed no personal data, a real production deployment must account for Turkey's
+Personal Data Protection Law (KVKK) regarding data residency and region selection.
+Hosting in a region like Frankfurt places the infrastructure inside the EU, meaning any
+deployment handling Turkish citizens' personal data would require careful compliance
+with KVKK cross-border data transfer rules.
+
+% ---------------------------------------------------------------------------
+\section{Conclusion and Future Work}
+% TODO(sen): Kisa ve somut:
+%   - Bir-iki cumlede ana bulgular, ANAHTAR SAYILARLA.
+%   - Bu durumdaki bir kuruma ne onerirsin?
+%   - Daha fazla zaman/butce olsa neyi farkli yapardin?
+%   - Somut gelecek calisma onerileri (ornegin yonetilen bir kumede tekrar,
+%     PodDisruptionBudget, Redis icin yuksek erisilebilirlik, k6 ile daha uzun yuk).
+Our evaluation demonstrates that Kubernetes control-plane signals do not consistently
+capture end-user availability, shifting between optimism and pessimism across different
+operational scenarios. While pod deletion recovered in 6.6\,s without client errors, node
+failure recovery dropped from 353\,s to 85\,s when lowering \texttt{tolerationSeconds}
+from 300\,s to 30\,s. During updates without readiness probes, 100\% of failed requests
+occurred while Kubernetes reported all replicas as ready, whereas under load the HPA made
+its first scaling decision in 34\,s at a 50\% CPU target. Consequently, production
+deployments should combine probe-enabled rolling updates with active client-side
+measurement rather than relying solely on internal cluster status. In future work, we
+plan to repeat these experiments with higher repetition counts on managed cloud clusters
+such as AWS EKS and Azure AKS and evaluate latency-based custom HPA metrics.
+
+% ---------------------------------------------------------------------------
+\section*{AI Tool Use and Originality Declaration}
+% TODO(sen): Bu bolum ZORUNLU ve Kaynakca'dan once gelir. Dogru olani yaz:
+%   kullandigin araclari ADIYLA belirt (ornegin Claude), ne amacla kullandigini,
+%   raporun/projenin hangi kisimlarini etkiledigini ve ciktilari nasil
+%   dogruladigini acikla. Bu projede yapay zeka su islerde kullanildi (kendi
+%   durumuna gore duzelt): uygulama kodu ve Kubernetes manifestleri, deney ve
+%   analiz betikleri, LaTeX iskeleti, tablo/sekil uretimi, kaynakca kayitlari.
+%   Metin (giris, tartisma, yorum, sonuc) sana ait olmali.
+%   Sablondaki ornek ifade (sinirli destek) uyarlanabilir:
+%   "AI-assisted tools were used only for limited support, such as ... The
+%   project idea, design, experiments, analysis, interpretation of results, and
+%   final report wording were reviewed, verified, and finalized by the student.
+%   The student accepts full responsibility for the accuracy, originality,
+%   reproducibility, and integrity of the submitted work."
+%   Yapay zeka aracini yazar ya da olgusal iddia kaynagi olarak GOSTERME.
+AI assistance (Claude Opus, Anthropic) was used in this project for coding the
+application, the Kubernetes manifests, and the experiment and analysis scripts, for
+setting up the test environment, and for generating the LaTeX template and the
+automatically produced tables and figures. It was also used to find related publications
+and documentation, to explain Kubernetes concepts and processes that were new to the
+student, to suggest an outline for each report section, and as a grammar and consistency
+checker that corrected wording and numerical inaccuracies in the student's text. All
+experiments were run by the student on the student's own computer; every reported number
+comes from these measurements, and the cost figures were taken by the student from the
+official AWS and Azure pricing calculators. No AI prediction was used for any result or
+price. The student reviewed and verified all outputs and accepts full responsibility for
+the accuracy, originality, reproducibility, and integrity of the submitted work.
+
+% TODO(sen): Table~\ref{tab:ai} -- her asama icin 0-6 duzeyini ve kisa aciklamayi
+%   DURUSTCE doldur. Olcek: 0 = kullanilmadi; 1 = cok kucuk ipuclari; 2 = dusuk
+%   destek, son icerik ogrenciye ait; 3 = belirli alt gorevlerde duzenli destek,
+%   elestirel ogrenci incelemesiyle; 4 = kritik alt gorevlerde yuksek destek;
+%   5 = cok yuksek yapay zeka katkisi; 6 = yapay zeka onderliginde calisma.
+%   5-6 duzeyleri kabul edilebilir kullanimin disinda sayilabilir.
+\begin{table}[htbp]
+\caption{AI Use Disclosure Summary}
+\label{tab:ai}
+\centering
+\footnotesize
+\begin{tabular}{|p{0.36\columnwidth}|c|p{0.38\columnwidth}|}
+\hline
+\textbf{Project Stage} & \textbf{Level} & \textbf{Brief Description} \\
+\hline
+Topic and question & 2 & Topic and question chosen by the student; AI helped make it measurable \\
+\hline
+Literature and documentation search & 3 & AI suggested publications and documentation; the student read and selected the sources \\
+\hline
+Design, deployment, and configuration & 3 & AI generated the code, manifests, and setup scripts under the student's direction; the student deployed, configured, and tested every component \\
+\hline
+Measurement, cost analysis, and modeling & 4 & AI wrote the experiment and analysis scripts; the student ran all experiments and collected prices from official calculators \\
+\hline
+Writing, editing, and LaTeX formatting & 3 & LaTeX template and generated tables by AI; prose by the student; AI grammar, consistency, and numerical checks \\
+\hline
+Interpretation, discussion, and conclusion & 3 & Written by the student; AI explained the mechanisms and suggested paragraph outlines \\
+\hline
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+% References (IEEE style). Yalnizca metinde \cite ile andigin kaynaklar listelenir.
+% TODO(sen): Okumadigin kaynagi \cite etme. Web sayfalarinin erisim tarihini
+%   (references.bib icindeki "Accessed:" notu) kendi baktigin tarihle guncelle.
+%   Asagidaki "nocite" satiri yalnizca iskelet derlensin diye references.bib'deki
+%   TUM kayitlari listeler. Metne \cite ekledikten sonra bu satiri SIL; boylece
+%   yalnizca gercekten andigin (ve okudugun) kaynaklar kalir.
+% \nocite{*} removed: every entry in references.bib is now cited in the text.
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+% ---------------------------------------------------------------------------
+\appendix
+% TODO(sen): Ek 10 sayfa sinirina dahildir; yalnizca kisa ve onemli parcalari koy.
+%   - Depo baglantini yaz (asagidaki URL'yi degistir).
+%   - Istersen tekrarli olcumleri calistirdigin komutlari (Listing 1) guncelle,
+%     bir-iki ekran goruntusu (kubectl get pods, rollout) ekle.
+%   - Rapora, depoya ya da slaytlara ASLA erisim anahtari / parola koyma.
+Scripts and configuration files are available at:
+\url{https://github.com/Kozzmos/sen421-k8s-lab}
+
+\begin{lstlisting}[language=bash, caption={Commands used for the repeated measurements.}, label={lst:runs}]
+cd scripts
+# self-healing: pod, container and node failures
+python exp_selfheal.py --mode pod --runs 5
+python exp_selfheal.py --mode container --runs 5
+python exp_selfheal.py --mode node --runs 3 --toleration 30
+python exp_selfheal.py --mode node --runs 3 --toleration 300
+# rolling update strategies
+for v in rolling noprobe recreate fast; do
+  python exp_rolling.py --variant $v --runs 5
+done
+# horizontal scaling
+python exp_hpa.py --cpu-target 50 --runs 3
+python exp_hpa.py --cpu-target 80 --runs 3
+# tables and figures for this report
+python analyze.py
+python env_info.py
+\end{lstlisting}
+
+\end{document}

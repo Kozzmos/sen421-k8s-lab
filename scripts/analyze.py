@@ -1,0 +1,383 @@
+"""Summarise results/*.csv (mean, standard deviation, n) and draw figures.
+
+  pip install -r scripts/requirements-analysis.txt
+  python scripts/analyze.py
+
+Writes
+  results/summary.md, results/plots/*.png          quick look
+  report/generated/tab_selfheal.tex, tab_rolling.tex, tab_hpa.tex, tab_views.tex
+                                                   LaTeX tabulars for report/main.tex
+  report/figures/*.pdf                             vector figures for report/main.tex
+
+Environment variables
+  RESULTS_DIR  folder with the CSV files (default: <project>/results)
+  REPORT_DIR   folder of the LaTeX report (default: <project>/report)
+
+A CSV that does not exist is skipped; its table and figure are simply not written
+and report/main.tex shows a placeholder box instead.
+"""
+import math
+import os
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import pandas as pd  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS = Path(os.environ.get("RESULTS_DIR", ROOT / "results"))
+PLOTS = RESULTS / "plots"
+REPORT = Path(os.environ.get("REPORT_DIR", ROOT / "report"))
+GENERATED = REPORT / "generated"
+FIGURES = REPORT / "figures"
+
+COLUMN_IN = 3.45  # width of one IEEE column in inches
+plt.rcParams.update({
+    "font.family": "serif", "font.size": 8, "axes.labelsize": 8,
+    "xtick.labelsize": 7, "ytick.labelsize": 7, "legend.fontsize": 6.5,
+    "pdf.fonttype": 42,  # embed TrueType fonts (IEEE PDF eXpress rejects Type 3)
+})
+
+# Display names used in the report tables and figures.
+ROLLING_LABELS = {"rolling": "Rolling", "noprobe": "No probes",
+                  "recreate": "Recreate", "fast": "Fast surge"}
+ROLLING_ORDER = ["rolling", "noprobe", "recreate", "fast"]
+MODE_ORDER = ["pod", "container", "node"]
+
+
+# --------------------------------------------------------------------------- helpers
+
+def read_csv(name):
+    """Return the CSV as a DataFrame, or None if it is missing or has no rows."""
+    f = RESULTS / name
+    if not f.exists():
+        print(f"[skip] {f} not found")
+        return None
+    try:
+        df = pd.read_csv(f)
+    except pd.errors.EmptyDataError:
+        df = pd.DataFrame()
+    if df.empty:
+        print(f"[skip] {f} has no rows")
+        return None
+    return df
+
+
+def agg(df, by, cols):
+    """One row per group, each cell 'mean ± sd', plus the number of runs n."""
+    g = df.groupby(by)
+    out = pd.DataFrame(index=g.size().index)
+    out["n"] = g.size()
+    for c in cols:
+        m, s = g[c].mean(), g[c].std().fillna(0)
+        out[c] = [f"{a:.2f} ± {b:.2f}" for a, b in zip(m, s)]
+    return out
+
+
+def tex_escape(text):
+    repl = {"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#",
+            "_": r"\_", "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}",
+            "^": r"\textasciicircum{}"}
+    return "".join(repl.get(ch, ch) for ch in str(text))
+
+
+def decimals(mean):
+    """Fewer decimals for larger numbers so the cells stay narrow."""
+    a = abs(mean)
+    return 2 if a < 10 else 1 if a < 1000 else 0
+
+
+def cell(series, scale=1.0):
+    """LaTeX 'mean ± sd' of a column for one group. NaN values are ignored; if
+    some runs have no value, the number of runs used is appended in parentheses."""
+    vals = pd.to_numeric(series, errors="coerce").dropna() * scale
+    if vals.empty:
+        return "--"
+    mean = vals.mean()
+    sd = vals.std() if len(vals) > 1 else 0.0
+    if math.isnan(sd):
+        sd = 0.0
+    d = decimals(mean)
+    text = f"${mean:.{d}f} \\pm {sd:.{d}f}$"
+    if len(vals) < len(series):
+        text += f"\\,({len(vals)})"
+    return text
+
+
+def selfheal_label(mode, variant):
+    """Short scenario name, e.g. ('node', 'toleration=30,redis-node') -> 'Node, 30 s, Redis'."""
+    name = {"pod": "Pod deleted", "container": "Container crash", "node": "Node"}.get(
+        mode, str(mode))
+    for part in str(variant).split(","):
+        part = part.strip()
+        if part in ("", "default"):
+            continue
+        if part.startswith("toleration="):
+            val = part.split("=", 1)[1]
+            name += f", {val} s" if val.isdigit() else ", manifest"
+        elif part == "redis-node":
+            name += ", Redis"
+        else:
+            name += f", {part}"
+    return name
+
+
+def ordered(keys, order):
+    """Known keys in the given order, then any others alphabetically."""
+    keys = list(keys)
+    return [k for k in order if k in keys] + sorted((k for k in keys if k not in order), key=str)
+
+
+def write_tabular(fname, colspec, header, rows, extra_note=None):
+    """IEEE style table body (no booktabs): \\hline rules, bold header, note rows."""
+    ncols = len(header)
+    notes = ["Mean $\\pm$ standard deviation over $n$ runs."]
+    if any("\\,(" in c for r in rows for c in r):
+        notes.append("($k$): value available in only $k$ of the $n$ runs.")
+    if extra_note:
+        notes.append(extra_note)
+    lines = [
+        "% AUTO-GENERATED by scripts/analyze.py -- do not edit, re-run the script.",
+        f"% Source: {RESULTS.name}/ ; values are mean +- sample standard deviation.",
+        f"\\begin{{tabular}}{{{colspec}}}",
+        "\\hline",
+        " & ".join(f"\\textbf{{{h}}}" for h in header) + " \\\\",
+        "\\hline",
+    ]
+    for r in rows:
+        lines += [" & ".join(r) + " \\\\", "\\hline"]
+    lines += [f"\\multicolumn{{{ncols}}}{{l}}{{\\scriptsize {n}}} \\\\" for n in notes]
+    lines += ["\\end{tabular}", ""]
+    GENERATED.mkdir(parents=True, exist_ok=True)
+    (GENERATED / fname).write_text("\n".join(lines), encoding="utf-8")
+    print(f"[tex]  {GENERATED / fname}")
+
+
+def save(fig, stem):
+    """Vector PDF for the report and PNG for a quick look."""
+    fig.tight_layout(pad=0.3)
+    FIGURES.mkdir(parents=True, exist_ok=True)
+    fig.savefig(FIGURES / f"{stem}.pdf")
+    fig.savefig(PLOTS / f"{stem}.png", dpi=200)
+    plt.close(fig)
+    print(f"[fig]  {FIGURES / (stem + '.pdf')}")
+
+
+def bar(labels, means, sds, xlabel, ylabel, stem):
+    """Bar chart of group means with standard-deviation error bars."""
+    fig, ax = plt.subplots(figsize=(COLUMN_IN, 2.3))
+    ax.bar(labels, means, yerr=sds, capsize=3, color="#4472c4", edgecolor="black",
+           linewidth=0.4, error_kw={"elinewidth": 0.8})
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.set_ylim(bottom=0)
+    ax.grid(axis="y", alpha=0.3, linewidth=0.5)
+    ax.set_axisbelow(True)
+    if len(labels) > 3 or max(len(str(x)) for x in labels) > 12:
+        plt.setp(ax.get_xticklabels(), rotation=20, ha="right")
+    save(fig, stem)
+
+
+def group_stats(groups, col):
+    means, sds = [], []
+    for g in groups:
+        v = pd.to_numeric(g[col], errors="coerce").dropna()
+        means.append(v.mean() if len(v) else 0.0)
+        sds.append(v.std() if len(v) > 1 else 0.0)
+    return means, sds
+
+
+# --------------------------------------------------------------------------- experiments
+
+def selfheal(md):
+    df = read_csv("selfheal.csv")
+    if df is None:
+        return
+    md += ["## Self-healing\n",
+           agg(df, ["mode", "variant"],
+               ["t_detect_s", "t_recovered_s", "errors", "error_rate"]).to_markdown(), "\n"]
+
+    df["variant"] = df["variant"].fillna("default").astype(str)
+    keys = sorted(df.groupby(["mode", "variant"]).groups,
+                  key=lambda k: (MODE_ORDER.index(k[0]) if k[0] in MODE_ORDER else 99, k))
+    groups = [df[(df["mode"] == m) & (df["variant"] == v)] for m, v in keys]
+    labels = [selfheal_label(m, v) for m, v in keys]
+
+    rows = [[tex_escape(lab), str(len(g)), cell(g["t_detect_s"]), cell(g["t_recovered_s"]),
+             cell(g["errors"]), cell(g["error_rate"], 100)]
+            for lab, g in zip(labels, groups)]
+    write_tabular(
+        "tab_selfheal.tex", "|l|c|c|c|c|c|",
+        ["Scenario", "$n$", "Detect (s)", "Recover (s)", "Failed", "Err. (\\%)"],
+        rows, "Failed: failed requests. Node rows: tolerationSeconds value.")
+
+    means, sds = group_stats(groups, "t_recovered_s")
+    bar(labels, means, sds, "Failure scenario", "Recovery time (s)", "selfheal_recovery")
+
+
+def rolling(md):
+    df = read_csv("rolling.csv")
+    if df is None:
+        return
+    md += ["## Rolling update\n",
+           agg(df, "variant", ["rollout_s", "client_disrupted_s", "mixed_versions_s", "errors",
+                               "error_rate", "p95_ms"]).to_markdown(), "\n"]
+
+    variants = ordered(df["variant"].astype(str).unique(), ROLLING_ORDER)
+    groups = [df[df["variant"].astype(str) == v] for v in variants]
+    labels = [ROLLING_LABELS.get(v, v) for v in variants]
+
+    # Metrics as rows and strategies as columns: fits one IEEE column.
+    metrics = [("Runs $n$", None, 1), ("Rollout duration (s)", "rollout_s", 1),
+               ("Client failures until (s)", "client_disrupted_s", 1),
+               ("Mixed versions (s)", "mixed_versions_s", 1),
+               ("Failed requests", "errors", 1),
+               ("\\quad while K8s healthy", "fp_errors", 1),
+               ("Error rate (\\%)", "error_rate", 100),
+               ("95th pct. response (ms)", "p95_ms", 1)]
+    # rows for columns that older CSVs do not have are left out
+    metrics = [m for m in metrics if m[1] is None or m[1] in df.columns]
+    rows = [[name] + [str(len(g)) if col is None else cell(g[col], scale) for g in groups]
+            for name, col, scale in metrics]
+    write_tabular("tab_rolling.tex", "|l|" + "c|" * len(groups),
+                  ["Metric"] + [tex_escape(x) for x in labels], rows)
+
+    means, sds = group_stats(groups, "rollout_s")
+    bar(labels, means, sds, "Update strategy", "Rollout duration (s)", "rolling_duration")
+    means, sds = group_stats(groups, "errors")
+    bar(labels, means, sds, "Update strategy", "Failed requests (count)",
+        "rolling_errors")
+
+
+def hpa(md):
+    df = read_csv("hpa_summary.csv")
+    if df is not None:
+        md += ["## Horizontal scaling\n",
+               agg(df, "cpu_target", ["t_first_scale_s", "t_scaled_out_s", "t_scale_in_s",
+                                      "peak_desired", "p95_first30s_ms",
+                                      "p95_last30s_ms"]).to_markdown(), "\n"]
+        targets = sorted(df["cpu_target"].unique())
+        groups = [df[df["cpu_target"] == t] for t in targets]
+        metrics = [("Runs $n$", None), ("First scale-up decision (s)", "t_first_scale_s"),
+                   ("Peak replicas ready (s)", "t_scaled_out_s"),
+                   ("Scale-in after load (s)", "t_scale_in_s"),
+                   ("Peak desired replicas", "peak_desired"),
+                   ("95th pct., first 30 s (ms)", "p95_first30s_ms"),
+                   ("95th pct., last 30 s (ms)", "p95_last30s_ms")]
+        if "t_metric_above_s" in df.columns:
+            slo = df["slo_ms"].dropna().iloc[0] if df["slo_ms"].notna().any() else None
+            slo_txt = f" (>{slo:g} ms)" if slo is not None else ""
+            metrics += [("CPU metric above target (s)", "t_metric_above_s"),
+                        (f"Client slow{slo_txt} (s)", "slow_s"),
+                        ("\\quad while HPA idle (s)", "slow_hpa_idle_s")]
+        rows = [[name] + [str(len(g)) if col is None or col not in g else cell(g[col])
+                          for g in groups]
+                for name, col in metrics]
+        write_tabular("tab_hpa.tex", "|l|" + "c|" * len(groups),
+                      ["Metric"] + [f"CPU target {int(t)}\\%" for t in targets], rows)
+
+    tl = read_csv("hpa_timeline.csv")
+    if tl is not None:
+        fig, ax = plt.subplots(figsize=(COLUMN_IN, 2.3))
+        targets = sorted(tl["cpu_target"].unique())
+        styles = ["-", "--", ":", "-."]
+        for i, target in enumerate(targets):
+            for j, (_, g) in enumerate(tl[tl["cpu_target"] == target].groupby("run")):
+                ax.step(g["t_s"], g["ready"], where="post", color=f"C{i}",
+                        linestyle=styles[i % len(styles)], linewidth=0.9, alpha=0.8,
+                        label=f"CPU target {int(target)} %" if j == 0 else None)
+        ax.set_xlabel("Time since load start (s)")
+        ax.set_ylabel("Ready API pods (count)")
+        ax.set_ylim(bottom=0)
+        ax.yaxis.get_major_locator().set_params(integer=True)
+        ax.grid(alpha=0.3, linewidth=0.5)
+        ax.legend(title="One line per run")
+        save(fig, "hpa_timeline")
+
+
+VIEW_COLS = ["k8s_ok_s", "client_disrupted_s", "gap_s", "errors", "fp_errors", "fp_share"]
+
+
+def views(md):
+    """Kubernetes view vs client view for every self-healing and rolling scenario."""
+    parts = []
+    sh = read_csv("selfheal.csv")
+    if sh is not None and "fp_errors" in sh.columns:
+        sh["variant"] = sh["variant"].fillna("default").astype(str)
+        keys = sorted(sh.groupby(["mode", "variant"]).groups,
+                      key=lambda k: (MODE_ORDER.index(k[0]) if k[0] in MODE_ORDER else 99, k))
+        for m, v in keys:
+            parts.append((selfheal_label(m, v), sh[(sh["mode"] == m) & (sh["variant"] == v)]))
+    ro = read_csv("rolling.csv")
+    if ro is not None and "fp_errors" in ro.columns:
+        for v in ordered(ro["variant"].astype(str).unique(), ROLLING_ORDER):
+            parts.append(("Update: " + ROLLING_LABELS.get(v, v),
+                          ro[ro["variant"].astype(str) == v]))
+    if not parts:
+        print("[skip] no Kubernetes-view columns yet (re-run the experiments)")
+        return
+    # a run without client failures has no gap (older CSVs stored a negative number)
+    parts = [(lab, g.assign(gap_s=pd.to_numeric(g["gap_s"], errors="coerce")
+                            .where(pd.to_numeric(g["errors"], errors="coerce") > 0)))
+             for lab, g in parts]
+
+    md += ["## Kubernetes view vs client view\n",
+           "| Scenario | n | K8s done (s) | client failures until (s) | gap (s) | failed | "
+           "failed while K8s healthy | share |",
+           "|---|---|---|---|---|---|---|---|"]
+    for lab, g in parts:
+        md.append(f"| {lab} | {len(g)} | " + " | ".join(
+            f"{pd.to_numeric(g[c], errors='coerce').mean():.2f}" for c in VIEW_COLS) + " |")
+    md.append("")
+
+    rows = [[tex_escape(lab), str(len(g)), cell(g["k8s_ok_s"]), cell(g["client_disrupted_s"]),
+             cell(g["gap_s"]), cell(g["errors"]), cell(g["fp_errors"]), cell(g["fp_share"], 100)]
+            for lab, g in parts]
+    write_tabular(
+        "tab_views.tex", "|l|c|c|c|c|c|c|c|",
+        ["Scenario", "$n$", "K8s (s)", "Client (s)", "Gap (s)", "Failed", "FP", "FP (\\%)"],
+        rows, "Gap = Client $-$ K8s. FP: failed while K8s reported all replicas ready.")
+
+    # paired bars: when Kubernetes said "done" vs when the client stopped failing
+    labels = [lab for lab, _ in parts]
+    k8s_m, k8s_s = group_stats([g for _, g in parts], "k8s_ok_s")
+    cli_m, cli_s = group_stats([g for _, g in parts], "client_disrupted_s")
+    x = list(range(len(labels)))
+    w = 0.38
+    fig, ax = plt.subplots(figsize=(COLUMN_IN, 2.6))
+    ax.bar([i - w / 2 for i in x], k8s_m, w, yerr=k8s_s, capsize=2,
+           label="Kubernetes reports done", color="#4472c4", edgecolor="black",
+           linewidth=0.4, error_kw={"elinewidth": 0.7})
+    ax.bar([i + w / 2 for i in x], cli_m, w, yerr=cli_s, capsize=2,
+           label="Client stops failing", color="#ed7d31", edgecolor="black",
+           linewidth=0.4, error_kw={"elinewidth": 0.7})
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=30, ha="right")
+    ax.set_xlabel("Scenario")
+    ax.set_ylabel("Time after the event (s)")
+    ax.set_ylim(bottom=0)
+    ax.grid(axis="y", alpha=0.3, linewidth=0.5)
+    ax.set_axisbelow(True)
+    ax.legend()
+    save(fig, "views_gap")
+
+
+def main():
+    PLOTS.mkdir(parents=True, exist_ok=True)
+    md = ["# Experiment summary\n"]
+    selfheal(md)
+    rolling(md)
+    hpa(md)
+    views(md)
+    (RESULTS / "summary.md").write_text("\n".join(md), encoding="utf-8")
+    print("\n".join(md))
+    print(f"Summary:        {RESULTS / 'summary.md'}")
+    print(f"PNG figures:    {PLOTS}")
+    print(f"LaTeX tables:   {GENERATED}")
+    print(f"PDF figures:    {FIGURES}")
+
+
+if __name__ == "__main__":
+    main()

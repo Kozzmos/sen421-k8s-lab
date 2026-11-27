@@ -1,0 +1,12 @@
+# One control-plane and two workers, so node failure can be simulated
+# by stopping one worker container (docker stop k8s-lab-worker2).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080   # frontend NodePort -> http://localhost:30080
+        hostPort: 30080
+        protocol: TCP
+  - role: worker
+  - role: worker

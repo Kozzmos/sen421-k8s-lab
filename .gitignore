@@ -1,0 +1,22 @@
+__pycache__/
+*.pyc
+.venv/
+# keep results/ in git if you want raw data in the repo; plots can be regenerated
+results/plots/
+
+# LaTeX build files (main.pdf is kept)
+report/*.aux
+report/*.bbl
+report/*.blg
+report/*.fdb_latexmk
+report/*.fls
+report/*.log
+report/*.out
+report/*.synctex.gz
+
+# local virtual environments / editor
+avenv*/
+venv/
+.vscode/
+.idea/
+.claude/

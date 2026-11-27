@@ -1,0 +1,101 @@
+# Baseline API deployment ("rolling" variant in the experiments).
+# The experiment scripts re-apply this file before each variant and then patch it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: k8s-lab
+  labels: {app: api}
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: api}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels: {app: api}
+    spec:
+      terminationGracePeriodSeconds: 30
+      # Without this, Kubernetes injects Docker-link style variables such as
+      # REDIS_PORT=tcp://10.96.x.x:6379, which clash with the app's REDIS_PORT.
+      enableServiceLinks: false
+      # Spread replicas over the worker nodes so a single node failure
+      # does not take down every replica.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: api}
+      # How long pods stay bound to a failed node before being evicted.
+      # Kubernetes default is 300 s; 30 s is used here (compared in the node test).
+      tolerations:
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: api
+          image: cloudproj/api:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: REDIS_HOST
+              value: redis
+            - name: STARTUP_DELAY_SECONDS
+              value: "5"
+            - name: ALLOW_BREAK
+              value: "1"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef: {fieldPath: metadata.name}
+          startupProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 1
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8080}
+            periodSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            # Give kube-proxy/endpoints time to stop sending traffic
+            # before the process receives SIGTERM.
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 192Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: k8s-lab
+spec:
+  selector: {app: api}
+  ports:
+    - port: 8080
+      targetPort: 8080

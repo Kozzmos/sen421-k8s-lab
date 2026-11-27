@@ -1,0 +1,139 @@
+# Observer: feeds the dashboard with live cluster state and runs the demo actions.
+# RBAC follows least privilege: it can read what the dashboard shows and change
+# only what the demo buttons need, and only inside the k8s-lab namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: observer
+  namespace: k8s-lab
+---
+# Nodes are cluster-scoped, so reading them needs a ClusterRole (read-only).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k8s-lab-observer-nodes
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: k8s-lab-observer-nodes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: k8s-lab-observer-nodes
+subjects:
+  - kind: ServiceAccount
+    name: observer
+    namespace: k8s-lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: observer
+  namespace: k8s-lab
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]          # delete: "Kill pod" button
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "patch"]           # patch: rolling update, scale
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: observer
+  namespace: k8s-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: observer
+subjects:
+  - kind: ServiceAccount
+    name: observer
+    namespace: k8s-lab
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: observer
+  namespace: k8s-lab
+  labels: {app: observer}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: observer}
+  template:
+    metadata:
+      labels: {app: observer}
+    spec:
+      serviceAccountName: observer
+      enableServiceLinks: false
+      # Runs on the control-plane node so the dashboard keeps working
+      # while a worker node is stopped in the node-failure test.
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: observer
+          image: cloudproj/observer:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef: {fieldPath: metadata.name}
+            - name: ENABLE_ACTIONS
+              value: "1"
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 192Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: observer
+  namespace: k8s-lab
+spec:
+  selector: {app: observer}
+  ports:
+    - port: 8080
+      targetPort: 8080
